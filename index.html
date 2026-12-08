@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZUM → DXF</title>
+<style>
+  :root { --fg:#1d2330; --sub:#5b6474; --line:#d9dde4; --bg:#f6f7f9; --acc:#1f5fbf; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; color:var(--fg); background:var(--bg); }
+  header { padding:20px 24px 8px; max-width:1100px; margin:0 auto; display:flex; justify-content:space-between; gap:16px; align-items:flex-start; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  header p { margin:0; color:var(--sub); font-size:14px; }
+  .lang { display:flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; flex-shrink:0; }
+  .lang button { border:0; border-radius:0; padding:6px 10px; }
+  .lang button[aria-pressed="true"] { background:var(--fg); color:#fff; }
+  main { max-width:1100px; margin:0 auto; padding:12px 24px 40px; }
+  #drop { border:2px dashed #aab3c2; border-radius:10px; background:#fff; padding:32px; text-align:center; cursor:pointer; transition:.15s; }
+  #drop.over { border-color:var(--acc); background:#eef4ff; }
+  #drop strong { display:block; font-size:16px; margin-bottom:6px; }
+  #drop span { color:var(--sub); font-size:13px; }
+  .opts { display:flex; gap:18px; flex-wrap:wrap; margin:14px 2px; font-size:14px; color:var(--sub); }
+  .opts label { display:flex; gap:6px; align-items:center; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; margin-top:16px; overflow:hidden; }
+  .card .head { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .card .name { font-weight:600; word-break:break-all; }
+  .card .meta { color:var(--sub); font-size:13px; }
+  .card .err { color:#b42318; padding:12px 16px; font-size:14px; }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; }
+  button { font:inherit; font-size:13px; padding:7px 12px; border-radius:6px; border:1px solid var(--line); background:#fff; color:var(--fg); cursor:pointer; }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button:hover { filter:brightness(.96); }
+  .preview { background:#fafbfc; padding:12px; }
+  .preview svg { width:100%; height:auto; display:block; border:1px solid var(--line); background:#fff; }
+  footer { color:var(--sub); font-size:12px; text-align:center; padding:0 24px 30px; }
+  footer a { color:inherit; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1 data-i18n="title"></h1>
+    <p data-i18n="lead"></p>
+  </div>
+  <div class="lang" role="group" aria-label="Language">
+    <button data-lang="ja">日本語</button>
+    <button data-lang="en">English</button>
+  </div>
+</header>
+<main>
+  <div id="drop" tabindex="0">
+    <strong data-i18n="dropTitle"></strong>
+    <span data-i18n="dropSub"></span>
+    <input id="file" type="file" accept=".zum,.ZUM" multiple hidden>
+  </div>
+  <div class="opts">
+    <label><span data-i18n="encLabel"></span>
+      <select id="enc">
+        <option value="sjis" data-i18n="encSjis"></option>
+        <option value="ascii" data-i18n="encAscii"></option>
+      </select>
+    </label>
+    <label><span data-i18n="fontLabel"></span> <input id="font" value="msgothic.ttc" size="14"></label>
+  </div>
+  <div id="list"></div>
+</main>
+<footer>
+  <span data-i18n="footer"></span>
+  · <a href="https://github.com/Celestial-globe/zum2dxf">GitHub</a>
+</footer>
+
+<script src="zum.js"></script>
+<script>
+(() => {
+  const I18N = {
+    ja: {
+      title: "ZUM → DXF 変換",
+      lead: ".ZUM（ZUMV2）図面ファイルを DXF / SVG に変換します。変換はすべてブラウザ内で行われ、ファイルはどこにも送信されません。",
+      dropTitle: ".ZUM ファイルをここにドロップ",
+      dropSub: "またはクリックして選択（複数可）",
+      encLabel: "DXFの文字コード",
+      encSjis: "Shift-JIS（Jw_cad・国産CAD向け）",
+      encAscii: "Unicodeエスケープ（AutoCAD等）",
+      fontLabel: "フォント",
+      footer: "形式は解析による非公式対応です。線の太さ・色は再現されません（元の属性ごとに画層 ZUM_xxxx へ分けて出力）。",
+      stats: (s) => `線 ${s.lines} ・ 円/円弧 ${s.arcs} ・ 文字 ${s.texts}`,
+      dxf: "DXF をダウンロード", svg: "SVG", print: "印刷 / PDF",
+      failed: "変換できませんでした: ",
+      NO_SIGNATURE: "ZUMV2 の署名が見つかりません（未対応の形式の可能性）",
+      PARSE_FAILED: "図形データを末尾まで解釈できませんでした",
+      popup: "ポップアップを許可してください",
+    },
+    en: {
+      title: "ZUM → DXF Converter",
+      lead: "Convert .ZUM (ZUMV2) drawing files to DXF / SVG. Everything runs in your browser — your files are never uploaded.",
+      dropTitle: "Drop .ZUM files here",
+      dropSub: "or click to choose (multiple files OK)",
+      encLabel: "DXF text encoding",
+      encSjis: "Shift-JIS (Jw_cad / Japanese CAD)",
+      encAscii: "Unicode escapes (AutoCAD etc.)",
+      fontLabel: "Font",
+      footer: "Unofficial, reverse-engineered format support. Line weights and colors are not reproduced (entities are split into layers ZUM_xxxx by their original attribute).",
+      stats: (s) => `${s.lines} lines · ${s.arcs} circles/arcs · ${s.texts} texts`,
+      dxf: "Download DXF", svg: "SVG", print: "Print / PDF",
+      failed: "Conversion failed: ",
+      NO_SIGNATURE: "ZUMV2 signature not found (unsupported format?)",
+      PARSE_FAILED: "Could not parse the drawing data to the end of the file",
+      popup: "Please allow pop-ups for this page",
+    },
+  };
+
+  const store = {
+    get: (k) => { try { return localStorage.getItem(k); } catch (_) { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch (_) {} },
+  };
+  const fromUrl = new URLSearchParams(location.search).get("lang");
+  let lang = [fromUrl, store.get("zum2dxf.lang")].find((l) => l in I18N)
+    || ((navigator.language || "").toLowerCase().startsWith("ja") ? "ja" : "en");
+  const t = (k) => I18N[lang][k];
+
+  const $ = (s) => document.querySelector(s);
+  const drop = $("#drop"), input = $("#file"), list = $("#list");
+  const cards = []; // 言語切替時の再描画用 / re-rendered on language change
+
+  function applyLang() {
+    document.documentElement.lang = lang;
+    document.title = t("title");
+    document.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+    document.querySelectorAll(".lang button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.lang === lang));
+    cards.forEach((c) => c.render());
+  }
+  document.querySelectorAll(".lang button").forEach((b) =>
+    b.addEventListener("click", () => { lang = b.dataset.lang; store.set("zum2dxf.lang", lang); applyLang(); }));
+
+  drop.addEventListener("click", () => input.click());
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") input.click(); });
+  input.addEventListener("change", () => { handle(input.files); input.value = ""; });
+  ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+  drop.addEventListener("drop", (e) => handle(e.dataTransfer.files));
+
+  const stem = (n) => n.replace(/\.[^.]+$/, "");
+  function download(data, name, type) {
+    const url = URL.createObjectURL(new Blob([data], { type }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+  const dxfOpts = () => ({ encoding: $("#enc").value, font: $("#font").value || "msgothic.ttc" });
+  const dxfName = (n) => stem(n) + ($("#enc").value === "sjis" ? "" : "_unicode") + ".dxf";
+
+  async function handle(files) {
+    for (const f of files) {
+      const el = document.createElement("div");
+      el.className = "card";
+      list.prepend(el);
+      const card = { el, name: f.name };
+      try {
+        card.ents = Zum.parse(await f.arrayBuffer());
+        card.svg = Zum.toSvg(card.ents);
+        card.stats = Zum.stats(card.ents);
+      } catch (err) {
+        card.error = err;
+      }
+      card.render = () => render(card);
+      card.render();
+      cards.push(card);
+    }
+  }
+
+  function render(c) {
+    const el = c.el;
+    if (c.error) {
+      el.innerHTML = `<div class="head"><div class="name"></div></div><div class="err"></div>`;
+      el.querySelector(".name").textContent = c.name;
+      el.querySelector(".err").textContent = t("failed") + (t(c.error.code) || c.error.message);
+      return;
+    }
+    if (!el.querySelector(".preview")) {
+      el.innerHTML = `
+        <div class="head">
+          <div><div class="name"></div><div class="meta"></div></div>
+          <div class="btns">
+            <button class="primary" data-a="dxf"></button>
+            <button data-a="svg"></button>
+            <button data-a="print"></button>
+          </div>
+        </div>
+        <div class="preview">${c.svg}</div>`;
+      el.querySelector(".name").textContent = c.name;
+      const svg = el.querySelector(".preview svg");
+      svg.removeAttribute("width"); svg.removeAttribute("height");
+      el.addEventListener("click", (ev) => {
+        const a = ev.target.dataset && ev.target.dataset.a;
+        if (a === "dxf") download(Zum.toDxf(c.ents, dxfOpts()), dxfName(c.name), "application/dxf");
+        if (a === "svg") download(c.svg, stem(c.name) + ".svg", "image/svg+xml");
+        if (a === "print") printSvg(c.svg, c.name);
+      });
+    }
+    el.querySelector(".meta").textContent = t("stats")(c.stats);
+    el.querySelectorAll("[data-a]").forEach((b) => { b.textContent = t(b.dataset.a); });
+  }
+
+  // A3横・原寸で印刷 / print at A3 landscape, 1:1 ("Save as PDF" makes a PDF)
+  function printSvg(svg, name) {
+    const w = window.open("", "_blank");
+    if (!w) { alert(t("popup")); return; }
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${stem(name).replace(/</g, "&lt;")}</title>
+      <style>@page{size:A3 landscape;margin:0}html,body{margin:0}svg{display:block;width:420mm;height:297mm}</style>
+      </head><body>${svg}</body></html>`);
+    w.document.close();
+    let done = false;
+    const go = () => { if (done) return; done = true; w.focus(); w.print(); };
+    w.onload = go;
+    setTimeout(go, 600);
+  }
+
+  applyLang();
+})();
+</script>
+</body>
+</html>
