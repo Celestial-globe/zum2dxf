@@ -17,7 +17,7 @@
 |---|---|
 | DXF をダウンロード | DXF R12。文字コードは「Shift-JIS」（Jw_cad・国産CAD向け）か「Unicodeエスケープ」（AutoCAD等）から選べます |
 | SVG | 原寸（mm）の SVG |
-| 印刷 / PDF | A3横・原寸で印刷します。印刷先に「PDFに保存」を選ぶと PDF になります |
+| 印刷 / PDF | 図面の用紙サイズ（縮尺と図形範囲から A4〜A0 を自動判定）で印刷します。印刷先に「PDFに保存」を選ぶと PDF になります |
 
 ローカルで使う場合は、`index.html` をブラウザで開くだけで動きます（`zum.js` を同じフォルダに置いてください）。
 
@@ -27,7 +27,7 @@
 pip install ezdxf matplotlib
 python python/zum2dxf.py 図面.ZUM                  # 図面.dxf (R2010, UTF-8)
 python python/zum2dxf.py 図面フォルダ -o 出力先      # 一括変換
-python python/zum2dxf.py 図面.ZUM --r12 --pdf       # R12(Shift-JIS)版 と A3 PDF も出力
+python python/zum2dxf.py 図面.ZUM --r12 --pdf       # R12(Shift-JIS)版 と 用紙サイズの PDF も出力
 ```
 
 PDF の日本語が □ になる場合は、`--pdf-font msgothic.ttc` のように日本語フォントを指定してください。
@@ -36,7 +36,8 @@ PDF の日本語が □ になる場合は、`--pdf-font msgothic.ttc` のよう
 
 | 項目 | 状況 |
 |---|---|
-| 線分・円・円弧・楕円(弧) | ○ |
+| 線分・円・円弧・楕円(弧)・点 | ○ |
+| 縮尺（1/2 など） | ○ DXF は実寸座標のまま、SVG / PDF は用紙に合わせて縮小 |
 | 文字（Shift-JIS、角度、文字幅・高さ） | ○（文字間隔は未反映） |
 | 線種（破線・一点鎖線） | △ 推定 |
 | 線の太さ・色 | × 元の属性コードごとに画層 `ZUM_xxxx` へ振り分けて出力 |
@@ -48,8 +49,11 @@ PDF の日本語が □ になる場合は、`--pdf-font msgothic.ttc` のよう
 
 ```
 ヘッダ … "ZUMV2" … 図形レコードの並び（ファイル末尾まで）
+  "ZUMV2" + 0x14 : 縮尺 1:S (double)
+  "ZUMV2" + 0x4c : 最初の図形レコード（ここで読めない場合は探索）
 
 各レコードの先頭 u16（リトルエンディアン）の下位4bitが図形種別
+  0x0 点   : code(4) + x,y,x,y (double) + 8 byte                                  = 44 byte
   0x4 線分 : code(4) + x1,y1,x2,y2 (double) + 線種ピッチ (double)          = 44 byte
   0x8 円弧 : code(4) + cx,cy,rx,ry,開始角,振り角[deg] (double) + 16 byte    = 68 byte
   0xC 文字 : code(4) + x,y,文字幅,文字高 (double) + 文字間隔,角度 (double)
@@ -57,7 +61,8 @@ PDF の日本語が □ になる場合は、`--pdf-font msgothic.ttc` のよう
 レコード直後に「2byte目 0x04・1byte目の下位4bitが0」のタグがあれば、
 44 byte の属性ブロック（内容は未解析）
 コードの 0x10 / 0x20 ビット = 破線 / 一点鎖線（推定）
-座標の単位は mm（用紙座標）
+座標は実寸 mm（用紙上の位置 × S）
+下位4bit以外にビットが立っていないコードは存在しないため、解析エラーとして扱う
 ```
 
 図形データの開始位置はファイルによって違う可能性があるため、決め打ちにしていません。

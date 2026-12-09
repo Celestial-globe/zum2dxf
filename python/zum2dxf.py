@@ -19,7 +19,9 @@ Usage / 使い方:
 
 ファイル構造(解析結果):
     ヘッダ ... "ZUMV2" ... 図形レコードの並び(ファイル末尾まで)
+    ヘッダ sig+0x14 の double が縮尺 (1:S)。座標は実寸 mm (用紙上の位置 × S)
     各レコード先頭の u16 コード(リトルエンディアン)の下位4bitが図形種別
+        0x0 点   : code(4) + x,y,x,y(double) + 8byte                           = 44byte
         0x4 線分 : code(4) + x1,y1,x2,y2(double) + 線種ピッチ(double)      = 44byte
         0x8 円弧 : code(4) + cx,cy,rx,ry,開始角,振り角(double) + 16byte     = 68byte
         0xC 文字 : code(4) + x,y,文字幅,文字高(double) + 間隔,角度(double)
@@ -36,7 +38,14 @@ import struct
 import sys
 from pathlib import Path
 
-LINE, ARC, TEXT = 0x4, 0x8, 0xC
+POINT, LINE, ARC, TEXT = 0x0, 0x4, 0x8, 0xC
+PAPERS = [("A4", 297, 210), ("A3", 420, 297), ("A2", 594, 420),
+          ("A1", 841, 594), ("A0", 1189, 841)]
+
+
+class Drawing(list):
+    """図形リスト + 縮尺 / list of entities plus drawing scale (1:scale)"""
+    scale = 1.0
 
 
 class ZumError(Exception):
@@ -58,7 +67,7 @@ MSG = {
     "ja": {
         "no_sig": "ZUMV2 の署名が見つかりません(未対応の形式の可能性)",
         "parse": "図形データを末尾まで解釈できませんでした",
-        "ok": "OK  {name}: 線{L} 円弧{A} 文字{T} -> {out}",
+        "ok": "OK  {name}: {paper} 1/{scale}  線{L} 円弧{A} 文字{T} 点{P} -> {out}",
         "done": "完了: {ok}/{n} 件",
         "desc": "ZUM図面を DXF/PDF に変換",
         "inputs": ".ZUMファイルまたはフォルダ",
@@ -72,7 +81,7 @@ MSG = {
     "en": {
         "no_sig": "ZUMV2 signature not found (unsupported format?)",
         "parse": "Could not parse the drawing data to the end of the file",
-        "ok": "OK  {name}: {L} lines, {A} arcs, {T} texts -> {out}",
+        "ok": "OK  {name}: {paper} 1:{scale}, {L} lines, {A} arcs, {T} texts, {P} points -> {out}",
         "done": "Done: {ok}/{n} file(s)",
         "desc": "Convert ZUM drawings to DXF/PDF",
         "inputs": ".ZUM files or folders",
@@ -93,7 +102,7 @@ def _(key, **kw):
 # ---------------------------------------------------------------- 解析
 def _parse_from(d: bytes, p: int):
     """位置 p から図形レコードを末尾まで読む。途中で破綻したら None。"""
-    ents = []
+    ents = Drawing()
     n = len(d)
     dbl = lambda o, k: struct.unpack_from("<%dd" % k, d, o)
     while p < n:
@@ -101,7 +110,17 @@ def _parse_from(d: bytes, p: int):
             return None
         code = struct.unpack_from("<H", d, p)[0]
         t = code & 0x0F
-        if t == LINE:
+        if code & 0xFFF0 == 0:  # 実在のコードは必ず属性ビットを持つ / real codes always carry flag bits
+            return None
+        if t == POINT:
+            if p + 44 > n:
+                return None
+            v = dbl(p + 4, 4)
+            if v[0] != v[2] or v[1] != v[3]:
+                return None
+            ents.append({"k": "P", "c": code, "v": v})
+            p += 44
+        elif t == LINE:
             if p + 44 > n:
                 return None
             ents.append({"k": "L", "c": code, "v": dbl(p + 4, 4)})
@@ -139,14 +158,40 @@ def parse_zum(path: Path):
     sig = d.find(b"ZUMV2")
     if sig < 0:
         raise ZumError(_("no_sig"))
-    # 図形の開始位置はヘッダ長が版により違う可能性があるため探索する
-    for start in range(sig + 5, min(sig + 0x2000, len(d))):
-        if d[start] & 0x0F not in (LINE, ARC, TEXT):
+    # 縮尺 1:S はヘッダ sig+0x14 の double / drawing scale 1:S is the double at sig+0x14
+    scale = struct.unpack_from("<d", d, sig + 0x14)[0] if sig + 0x1C <= len(d) else 1.0
+    if not (0 < scale < 1e5):
+        scale = 1.0
+    # 図形は通常 sig+0x4c から。違う場合は探索 / entities normally start at sig+0x4c; otherwise search
+    starts = [sig + 0x4C] + [s for s in range(sig + 5, min(sig + 0x2000, len(d)))
+                             if s != sig + 0x4C]
+    for start in starts:
+        if start + 2 > len(d) or d[start] & 0x0F not in (POINT, LINE, ARC, TEXT):
             continue
         ents = _parse_from(d, start)
         if ents:
+            ents.scale = scale
             return ents
     raise ZumError(_("parse"))
+
+
+def paper_of(ents):
+    """用紙 (横, mm) を縮尺と図形範囲から推定 / guess landscape paper from scale and extents"""
+    S = getattr(ents, "scale", 1.0)
+    xs, ys = [], []
+    for e in ents:
+        v = e["v"]
+        if e["k"] in "LP":
+            xs += [v[0], v[2]]; ys += [v[1], v[3]]
+        elif e["k"] == "A":
+            xs += [v[0] - v[2], v[0] + v[2]]; ys += [v[1] - v[3], v[1] + v[3]]
+        else:
+            xs.append(v[0]); ys.append(v[1])
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    for name, w, h in PAPERS:
+        if x1 / S <= w + 0.5 and y1 / S <= h + 0.5 and x0 >= -0.5 and y0 >= -0.5:
+            return name, w, h, S
+    return "custom", math.ceil(x1 / S + 5), math.ceil(y1 / S + 5), S
 
 
 # ---------------------------------------------------------------- DXF出力
@@ -156,6 +201,9 @@ def build_dxf(ents, version="R2010", font="msgothic.ttc"):
     doc = ezdxf.new(version, setup=True)
     if version != "R12":
         doc.header["$INSUNITS"] = 4  # mm
+    _pn, pw, ph, S = paper_of(ents)
+    doc.header["$LTSCALE"] = S
+    doc.header["$LIMMAX"] = (pw * S, ph * S)
     doc.styles.new("JP", dxfattribs={"font": font})
     msp = doc.modelspace()
 
@@ -173,7 +221,9 @@ def build_dxf(ents, version="R2010", font="msgothic.ttc"):
     for e in ents:
         a = {"layer": layer(e["c"])}
         v = e["v"]
-        if e["k"] == "L":
+        if e["k"] == "P":
+            msp.add_point(v[0:2], dxfattribs=a)
+        elif e["k"] == "L":
             msp.add_line(v[0:2], v[2:4], dxfattribs=a)
 
         elif e["k"] == "A":
@@ -219,7 +269,8 @@ def save_dxf(doc, out: Path, sjis=False):
 
 
 # ---------------------------------------------------------------- PDF出力
-def save_pdf(doc, out: Path, paper=(420, 297), pdf_font=None):
+def save_pdf(doc, out: Path, paper=(420, 297), scale=1.0, pdf_font=None):
+    """paper: 用紙 (mm) / paper size in mm, scale: 縮尺 1:scale"""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -237,8 +288,8 @@ def save_pdf(doc, out: Path, paper=(420, 297), pdf_font=None):
                         color_policy=ColorPolicy.BLACK, min_lineweight=0.18)
     Frontend(RenderContext(doc), MatplotlibBackend(ax, adjust_figure=False),
              config=cfg).draw_layout(doc.modelspace(), finalize=False)
-    ax.set_xlim(0, paper[0])
-    ax.set_ylim(0, paper[1])
+    ax.set_xlim(0, paper[0] * scale)
+    ax.set_ylim(0, paper[1] * scale)
     ax.set_aspect("equal")
     ax.axis("off")
     fig.savefig(out)
@@ -258,11 +309,13 @@ def convert(src: Path, outdir: Path, args):
         made.append(p)
     if args.pdf:
         p = stem.with_suffix(".pdf")
-        save_pdf(doc, p, pdf_font=args.pdf_font)
+        _pn, pw, ph, S = paper_of(ents)
+        save_pdf(doc, p, paper=(pw, ph), scale=S, pdf_font=args.pdf_font)
         made.append(p)
-    kinds = {k: sum(e["k"] == k for e in ents) for k in "LAT"}
-    print(_("ok", name=src.name, L=kinds["L"], A=kinds["A"], T=kinds["T"],
-            out=", ".join(m.name for m in made)))
+    kinds = {k: sum(e["k"] == k for e in ents) for k in "PLAT"}
+    pname, _w, _h, S = paper_of(ents)
+    print(_("ok", name=src.name, P=kinds["P"], L=kinds["L"], A=kinds["A"], T=kinds["T"],
+            paper=pname, scale="%g" % S, out=", ".join(m.name for m in made)))
 
 
 def main():

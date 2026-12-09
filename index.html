@@ -83,7 +83,7 @@
       encAscii: "Unicodeエスケープ（AutoCAD等）",
       fontLabel: "フォント",
       footer: "形式は解析による非公式対応です。線の太さ・色は再現されません（元の属性ごとに画層 ZUM_xxxx へ分けて出力）。",
-      stats: (s) => `線 ${s.lines} ・ 円/円弧 ${s.arcs} ・ 文字 ${s.texts}`,
+      stats: (s) => `${s.paper} 1/${+s.scale.toFixed(3)} ・ 線 ${s.lines} ・ 円/円弧 ${s.arcs} ・ 文字 ${s.texts}` + (s.points ? ` ・ 点 ${s.points}` : ""),
       dxf: "DXF をダウンロード", svg: "SVG", print: "印刷 / PDF",
       failed: "変換できませんでした: ",
       NO_SIGNATURE: "ZUMV2 の署名が見つかりません（未対応の形式の可能性）",
@@ -100,7 +100,7 @@
       encAscii: "Unicode escapes (AutoCAD etc.)",
       fontLabel: "Font",
       footer: "Unofficial, reverse-engineered format support. Line weights and colors are not reproduced (entities are split into layers ZUM_xxxx by their original attribute).",
-      stats: (s) => `${s.lines} lines · ${s.arcs} circles/arcs · ${s.texts} texts`,
+      stats: (s) => `${s.paper} 1:${+s.scale.toFixed(3)} · ${s.lines} lines · ${s.arcs} circles/arcs · ${s.texts} texts` + (s.points ? ` · ${s.points} points` : ""),
       dxf: "Download DXF", svg: "SVG", print: "Print / PDF",
       failed: "Conversion failed: ",
       NO_SIGNATURE: "ZUMV2 signature not found (unsupported format?)",
@@ -134,10 +134,10 @@
 
   drop.addEventListener("click", () => input.click());
   drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") input.click(); });
-  input.addEventListener("change", () => { handle(input.files); input.value = ""; });
+  input.addEventListener("change", () => { const fs = [...input.files]; input.value = ""; handle(fs); });
   ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
-  drop.addEventListener("drop", (e) => handle(e.dataTransfer.files));
+  drop.addEventListener("drop", (e) => handle([...e.dataTransfer.files]));
 
   const stem = (n) => n.replace(/\.[^.]+$/, "");
   function download(data, name, type) {
@@ -194,19 +194,19 @@
         const a = ev.target.dataset && ev.target.dataset.a;
         if (a === "dxf") download(Zum.toDxf(c.ents, dxfOpts()), dxfName(c.name), "application/dxf");
         if (a === "svg") download(c.svg, stem(c.name) + ".svg", "image/svg+xml");
-        if (a === "print") printSvg(c.svg, c.name);
+        if (a === "print") printSvg(c.svg, c.name, c.stats.paperSize);
       });
     }
     el.querySelector(".meta").textContent = t("stats")(c.stats);
     el.querySelectorAll("[data-a]").forEach((b) => { b.textContent = t(b.dataset.a); });
   }
 
-  // A3横・原寸で印刷 / print at A3 landscape, 1:1 ("Save as PDF" makes a PDF)
-  function printSvg(svg, name) {
+  // 用紙原寸で印刷 / print at paper size ("Save as PDF" makes a PDF)
+  function printSvg(svg, name, [pw, ph]) {
     const w = window.open("", "_blank");
     if (!w) { alert(t("popup")); return; }
     w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${stem(name).replace(/</g, "&lt;")}</title>
-      <style>@page{size:A3 landscape;margin:0}html,body{margin:0}svg{display:block;width:420mm;height:297mm}</style>
+      <style>@page{size:${pw}mm ${ph}mm;margin:0}html,body{margin:0}svg{display:block;width:${pw}mm;height:${ph}mm}</style>
       </head><body>${svg}</body></html>`);
     w.document.close();
     let done = false;

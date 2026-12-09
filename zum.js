@@ -10,7 +10,7 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
-  const LINE = 0x4, ARC = 0x8, TEXT = 0xc;
+  const POINT = 0x0, LINE = 0x4, ARC = 0x8, TEXT = 0xc;
   const sjisDecoder = new TextDecoder("shift_jis");
 
   // ------------------------------------------------------------ 解析 / parsing
@@ -28,7 +28,13 @@
       if (p + 4 > n) return null;
       const code = dv.getUint16(p, true), t = code & 0x0f;
       let e;
-      if (t === LINE) {
+      if ((code & 0xfff0) === 0) return null; // 属性ビットの無いコードは存在しない / real codes always carry flag bits
+      if (t === POINT) {
+        if (p + 44 > n) return null;
+        e = { k: "P", c: code, v: [d(p + 4), d(p + 12), d(p + 20), d(p + 28)] };
+        if (e.v[0] !== e.v[2] || e.v[1] !== e.v[3]) return null;
+        p += 44;
+      } else if (t === LINE) {
         if (p + 44 > n) return null;
         e = { k: "L", c: code, v: [d(p + 4), d(p + 12), d(p + 20), d(p + 28)] };
         p += 44;
@@ -69,12 +75,22 @@
       sig = i; break;
     }
     if (sig < 0) throw zumError("NO_SIGNATURE", "ZUMV2 signature not found (unsupported format?)");
+    // 縮尺 (1:S) はヘッダの sig+0x14 の double / drawing scale 1:S is the double at sig+0x14
+    let scale = sig + 0x1c <= u8.length ? dv.getFloat64(sig + 0x14, true) : 1;
+    if (!(scale > 0 && scale < 1e5)) scale = 1;
+    // 図形は通常 sig+0x4c から。違う場合は探索 / entities normally start at sig+0x4c; otherwise search
     const end = Math.min(sig + 0x2000, u8.length);
-    for (let s = sig + 5; s < end; s++) {
+    const starts = [sig + 0x4c];
+    for (let s = sig + 5; s < end; s++) if (s !== sig + 0x4c) starts.push(s);
+    for (const s of starts) {
+      if (s + 2 > u8.length) continue;
       const t = u8[s] & 0x0f;
-      if (t !== LINE && t !== ARC && t !== TEXT) continue;
+      if (t !== POINT && t !== LINE && t !== ARC && t !== TEXT) continue;
       const ents = parseFrom(dv, u8, s);
-      if (ents && ents.length) return ents;
+      if (ents && ents.length) {
+        ents.scale = scale;
+        return ents;
+      }
     }
     throw zumError("PARSE_FAILED", "Could not parse the drawing data to the end of the file");
   }
@@ -93,11 +109,21 @@
     return { cx, cy, rx, ry, s, sw, full, circle: Math.abs(rx - ry) < 1e-9 };
   }
 
+  // 用紙 (横置き, mm) を図形範囲から推定 / guess paper size (landscape, mm) from extents and scale
+  const PAPERS = [["A4", 297, 210], ["A3", 420, 297], ["A2", 594, 420], ["A1", 841, 594], ["A0", 1189, 841]];
+  function paperOf(ents) {
+    const S = ents.scale || 1, b = bounds(ents);
+    for (const [name, w, h] of PAPERS) {
+      if (b.x1 / S <= w + 0.5 && b.y1 / S <= h + 0.5 && b.x0 >= -0.5 && b.y0 >= -0.5) return { name, w, h, scale: S };
+    }
+    return { name: "custom", w: Math.ceil(b.x1 / S + 5), h: Math.ceil(b.y1 / S + 5), scale: S };
+  }
+
   function bounds(ents) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     const add = (x, y) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); };
     for (const e of ents) {
-      if (e.k === "L") { add(e.v[0], e.v[1]); add(e.v[2], e.v[3]); }
+      if (e.k === "L" || e.k === "P") { add(e.v[0], e.v[1]); add(e.v[2], e.v[3]); }
       else if (e.k === "A") { add(e.v[0] - e.v[2], e.v[1] - e.v[3]); add(e.v[0] + e.v[2], e.v[1] + e.v[3]); }
       else add(e.v[0], e.v[1]);
     }
@@ -164,7 +190,9 @@
     g(9, "$EXTMIN"); g(10, f(b.x0)); g(20, f(b.y0)); g(30, "0.0");
     g(9, "$EXTMAX"); g(10, f(b.x1)); g(20, f(b.y1)); g(30, "0.0");
     g(9, "$LIMMIN"); g(10, "0.0"); g(20, "0.0");
-    g(9, "$LIMMAX"); g(10, "420.0"); g(20, "297.0");
+    const pp = paperOf(ents);
+    g(9, "$LIMMAX"); g(10, f(pp.w * pp.scale)); g(20, f(pp.h * pp.scale));
+    g(9, "$LTSCALE"); g(40, f(pp.scale));
     g(9, "$MEASUREMENT"); g(70, 1);
     g(0, "ENDSEC");
 
@@ -198,7 +226,9 @@
     g(0, "SECTION"); g(2, "ENTITIES");
     for (const e of ents) {
       const lay = layerName(e.c), v = e.v;
-      if (e.k === "L") {
+      if (e.k === "P") {
+        g(0, "POINT"); g(8, lay); g(10, f(v[0])); g(20, f(v[1])); g(30, "0.0");
+      } else if (e.k === "L") {
         g(0, "LINE"); g(8, lay);
         g(10, f(v[0])); g(20, f(v[1])); g(30, "0.0");
         g(11, f(v[2])); g(21, f(v[3])); g(31, "0.0");
@@ -239,25 +269,31 @@
 
   // ------------------------------------------------------------ SVG
   /**
-   * 原寸 (mm) の SVG を返す。opt.paper = [幅, 高さ] (既定 A3 横)
+   * 用紙原寸 (mm) の SVG を返す。用紙は縮尺と図形範囲から自動判定 (opt.paper = [幅, 高さ] で指定可)
+   * Returns an SVG at paper size (mm). Paper is detected from scale and extents (override with opt.paper).
    */
   function toSvg(ents, opt = {}) {
-    const [W, H] = opt.paper || [420, 297];
-    const sw = opt.strokeWidth || 0.18;
+    // 用紙は mm、座標は実寸 (=用紙×縮尺) / paper in mm, coordinates in model units (= paper × scale)
+    const pp = paperOf(ents);
+    const [PW, PH] = opt.paper || [pp.w, pp.h];
+    const S = pp.scale, W = PW * S, H = PH * S;
+    const sw = (opt.strokeWidth || 0.18) * S;
     const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const r = (x) => +x.toFixed(4);
     const Y = (y) => r(H - y);
-    const dash = (c) => (c & 0x20 ? ' stroke-dasharray="15 2 2 2"' : c & 0x10 ? ' stroke-dasharray="3 1.5"' : "");
+    const dash = (c) => (c & 0x20 ? ` stroke-dasharray="${15 * S} ${2 * S} ${2 * S} ${2 * S}"` : c & 0x10 ? ` stroke-dasharray="${3 * S} ${1.5 * S}"` : "");
     const out = [];
     out.push(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${W}mm" height="${H}mm" viewBox="0 0 ${W} ${H}">`,
-      `<rect width="${W}" height="${H}" fill="#fff"/>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${PW}mm" height="${PH}mm" viewBox="0 0 ${r(W)} ${r(H)}">`,
+      `<rect width="${r(W)}" height="${r(H)}" fill="#fff"/>`,
       `<g fill="none" stroke="#000" stroke-width="${sw}" stroke-linecap="round">`
     );
     const texts = [];
     for (const e of ents) {
       const v = e.v;
-      if (e.k === "L") {
+      if (e.k === "P") {
+        out.push(`<circle cx="${r(v[0])}" cy="${Y(v[1])}" r="${r(0.25 * S)}" fill="#000" stroke="none"/>`);
+      } else if (e.k === "L") {
         out.push(`<line x1="${r(v[0])}" y1="${Y(v[1])}" x2="${r(v[2])}" y2="${Y(v[3])}"${dash(e.c)}/>`);
       } else if (e.k === "A") {
         const a = normArc(v);
@@ -286,10 +322,12 @@
   }
 
   function stats(ents) {
-    const s = { L: 0, A: 0, T: 0 };
+    const s = { P: 0, L: 0, A: 0, T: 0 };
     for (const e of ents) s[e.k]++;
-    return { lines: s.L, arcs: s.A, texts: s.T, total: ents.length };
+    const pp = paperOf(ents);
+    return { points: s.P, lines: s.L, arcs: s.A, texts: s.T, total: ents.length,
+             paper: pp.name, paperSize: [pp.w, pp.h], scale: pp.scale };
   }
 
-  return { parse, toDxf, toSvg, stats, bounds };
+  return { parse, toDxf, toSvg, stats, bounds, paperOf };
 });
